@@ -10,4 +10,5 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- People moving on camera, or a change of speaker, no longer produce repeated captures.
 - A meeting with no cameras and no shared screen no longer produces a capture every 45 seconds or on each speaker change.

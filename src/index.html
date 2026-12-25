@@ -442,7 +442,7 @@
             <label class="switch">
               <input type="checkbox" id="dedup" role="switch" checked />
               <span class="sw" aria-hidden="true"></span>
-              <span class="sw-text"><strong>Guardar solo cuando la pantalla cambia</strong><small>Por ejemplo al pasar de diapositiva, compartir una planilla o hacer scroll. En una reunión sin cámaras ni pantalla compartida guarda una sola, aunque cambie quién habla.</small></span>
+              <span class="sw-text"><strong>Guardar solo cuando la pantalla cambia</strong><small>Por ejemplo al pasar de diapositiva, compartir una planilla o hacer scroll. Si en una reunión solo se ven las personas, con o sin cámara, guarda muy pocas, aunque se muevan o cambie quién habla.</small></span>
             </label>
             <p id="estimate" class="hint" aria-live="polite"></p>
 
@@ -1663,22 +1663,29 @@ async function run(){
     const times = [];
     for (let t = 0; t <= vid.duration; t += step) times.push(t);
     const frames = [];
-    let keptScreen = null, lastKeptT = 0;
-    for (let i = 0; i < times.length; i++){
+    // primero se revisa todo el video, porque para reconocer una cámara hay que ver qué pasa antes y después
+    let chosen = times;
+    if (dedup){
+      const screens = [];
+      for (let i = 0; i < times.length; i++){
+        checkCancel();
+        setBar(42 + Math.round(i / times.length * 40), 'Revisando el momento ' + (i+1) + ' de ' + times.length + ', en ' + fmt(times[i]) + '.');
+        movePlayhead(times[i]);
+        await seekTo(times[i]);
+        drawOCRFrame(1600);
+        screens.push(readCurrentScreen());
+      }
+      chosen = Captures.pickCaptures(screens, step).map(i => times[i]);
+    }
+    const pctFrom = dedup ? 82 : 42;
+    for (let i = 0; i < chosen.length; i++){
       checkCancel();
-      const t = times[i];
-      const pct = 42 + Math.round((i / times.length) * 55);
-      setBar(pct, 'Revisando el momento ' + (i+1) + ' de ' + times.length + ', en ' + fmt(t) + '.');
+      const t = chosen[i];
+      const pct = pctFrom + Math.round((i / chosen.length) * (97 - pctFrom));
+      setBar(pct, 'Guardando la captura ' + (i+1) + ' de ' + chosen.length + ', en ' + fmt(t) + '.');
       movePlayhead(t);
       await seekTo(t);
       drawOCRFrame(1600);
-
-      if (dedup){
-        const screen = readCurrentScreen();
-        if (!Captures.shouldCapture(screen, keptScreen, t - lastKeptT)) continue;
-        keptScreen = screen;
-        lastKeptT = t;
-      }
 
       const thumb = makeThumb();
       const name = 'frame-' + String(frames.length+1).padStart(3,'0') + '-' + fmtFile(t) + '.jpg';
