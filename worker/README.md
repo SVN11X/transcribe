@@ -7,7 +7,7 @@ Binding: Workers AI as `AI` (declared in `wrangler.toml`).
 
 ## Status
 
-`src/index.js` is the deployed code, copied from the Cloudflare dashboard. It uses Workers AI first and Groq when the Workers AI quota runs out.
+`src/index.js` tries the most accurate model first: Groq `whisper-large-v3`, then Workers AI `whisper-large-v3-turbo` when the Groq hourly or daily limit is reached, then Groq `whisper-large-v3-turbo`. Without `GROQ_API_KEY` only the Workers AI turbo model runs. The response field `modelo` names the model used.
 
 ## Run and deploy
 
@@ -25,7 +25,7 @@ npm run deploy
 ## Configuration
 
 - `AI`: Workers AI binding, declared in `wrangler.toml`.
-- `GROQ_API_KEY`: optional secret. Set it with `npx wrangler secret put GROQ_API_KEY`.
+- `GROQ_API_KEY`: optional secret, needed for the most accurate model. Set it with `npx wrangler secret put GROQ_API_KEY`.
 - `PAGINAS_PERMITIDAS`: constant in `src/index.js` with the page origins allowed to call the Worker.
 - `CLAVE_ACCESO`: required secret. Set it with `npx wrangler secret put CLAVE_ACCESO`. Every request must send it in the `X-Clave` header. Without the secret the Worker answers 500 `falta-clave-acceso`. A wrong key gets 401 `clave-incorrecta`.
 

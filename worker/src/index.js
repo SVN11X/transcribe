@@ -1,10 +1,11 @@
 // Servidor de transcripción para "Preparar un video para una IA".
-// Recibe un trozo de audio en formato WAV, lo transcribe con Whisper large v3 turbo
+// Recibe un trozo de audio en formato WAV, lo transcribe con Whisper large v3
 // y devuelve el texto con sus tiempos. El modelo nunca se descarga en el computador de quien usa la página.
 //
 // Usa dos servicios gratis, uno después del otro.
-// Primero Cloudflare Workers AI, unos 200 minutos de audio al día.
-// Cuando se acaba, sigue con Groq si agregaste su clave, unos 480 minutos más al día.
+// Primero Groq con Whisper large v3, el más preciso, si agregaste su clave.
+// Cuando se acaba esa cuota, sigue con Whisper large v3 turbo en Cloudflare, unos 200 minutos de audio al día.
+// Al final prueba el turbo de Groq. Los límites de Groq se ven en console.groq.com/settings/limits.
 //
 // Cómo publicarlo gratis, sin instalar nada.
 // 1. Crea una cuenta en dash.cloudflare.com.
@@ -18,7 +19,7 @@
 // En Settings del Worker, sección Runtime variables and secrets, agrega un Secret llamado CLAVE_ACCESO
 // con una clave larga y al azar. Quien use la página la escribe en Cambiar servidor, campo Clave.
 //
-// Para sumar Groq, opcional.
+// Para sumar Groq, opcional pero necesario para usar el modelo más preciso.
 // 6. Crea una cuenta gratis en console.groq.com, entra a API Keys y crea una clave.
 // 7. En Settings del Worker, sección Runtime variables and secrets, pulsa Add variable,
 //    elige el tipo Secret, ponle el nombre GROQ_API_KEY, pega la clave y pulsa Deploy.
@@ -32,7 +33,8 @@ const PAGINAS_PERMITIDAS = [
 // La página la envía en el encabezado X-Clave. Sin el secreto el servidor rechaza todo.
 
 const MODELO_CLOUDFLARE = '@cf/openai/whisper-large-v3-turbo';
-const MODELO_GROQ = 'whisper-large-v3-turbo';
+const MODELO_GROQ_PRECISO = 'whisper-large-v3';
+const MODELO_GROQ_TURBO = 'whisper-large-v3-turbo';
 const MAXIMO_POR_TROZO = 4 * 1024 * 1024;
 
 // si la cuota de Cloudflare se acabó, no se vuelve a intentar hasta la medianoche UTC
@@ -77,13 +79,25 @@ export default {
     let cloudflareAgotado = !hayCloudflare || Date.now() < cloudflareAgotadoHasta;
     let groqAgotado = false;
 
-    // 1. Cloudflare
+    // 1. Groq con el modelo más preciso
+    if (hayGroq) {
+      try {
+        const r = await transcribirConGroq(audio, idioma, env.GROQ_API_KEY, MODELO_GROQ_PRECISO);
+        return listo(r, 'groq', MODELO_GROQ_PRECISO, cors);
+      } catch (e) {
+        // por el límite por minuto conviene esperar. Por el de la hora o el día se sigue con otro servicio
+        if (e.ocupado && !e.porHora) return responder({ error: 'ocupado', esperar: e.esperar }, 429, cors);
+        console.warn('groq ' + MODELO_GROQ_PRECISO + ': ' + String(e.message).slice(0, 300));
+      }
+    }
+
+    // 2. Cloudflare
     if (!cloudflareAgotado) {
       try {
         const entrada = { audio: aBase64(audio), task: 'transcribe', vad_filter: true };
         if (idioma) entrada.language = idioma;
         const r = await env.AI.run(MODELO_CLOUDFLARE, entrada);
-        return listo(r, 'cloudflare', cors);
+        return listo(r, 'cloudflare', 'whisper-large-v3-turbo', cors);
       } catch (e) {
         detalle = String((e && e.message) || e);
         if (/4006|neurons|allocation|quota/i.test(detalle)) {
@@ -93,11 +107,11 @@ export default {
       }
     }
 
-    // 2. Groq, si hay clave
+    // 3. Groq con el modelo turbo, que tiene su propia fila en la tabla de límites
     if (hayGroq) {
       try {
-        const r = await transcribirConGroq(audio, idioma, env.GROQ_API_KEY);
-        return listo(r, 'groq', cors);
+        const r = await transcribirConGroq(audio, idioma, env.GROQ_API_KEY, MODELO_GROQ_TURBO);
+        return listo(r, 'groq', MODELO_GROQ_TURBO, cors);
       } catch (e) {
         if (e.ocupado) return responder({ error: 'ocupado', esperar: e.esperar }, 429, cors);
         groqAgotado = !!e.cuota;
@@ -110,10 +124,10 @@ export default {
   }
 };
 
-async function transcribirConGroq(audio, idioma, clave) {
+async function transcribirConGroq(audio, idioma, clave, modelo) {
   const datos = new FormData();
   datos.append('file', new Blob([audio], { type: 'audio/wav' }), 'trozo.wav');
-  datos.append('model', MODELO_GROQ);
+  datos.append('model', modelo);
   datos.append('response_format', 'verbose_json');
   datos.append('temperature', '0');
   if (idioma) datos.append('language', idioma);
@@ -127,7 +141,8 @@ async function transcribirConGroq(audio, idioma, clave) {
     const esperar = Math.max(1, Math.ceil(parseFloat(res.headers.get('retry-after') || '20')));
     const e = new Error(texto);
     // límite del día: se acabó. Límite por minuto u hora: hay que esperar un poco
-    if (/per day|\(ASD\)|\(RPD\)/i.test(texto)) e.cuota = true; else { e.ocupado = true; e.esperar = esperar; }
+    if (/per day|\(ASD\)|\(RPD\)/i.test(texto)) e.cuota = true;
+    else { e.ocupado = true; e.esperar = esperar; e.porHora = /per hour|\(ASH\)/i.test(texto); }
     throw e;
   }
   if (!res.ok) throw new Error('Groq respondió ' + res.status + '. ' + (await res.text()).slice(0, 300));
@@ -143,9 +158,9 @@ function claveCorrecta(recibida, esperada) {
   return diferencia === 0;
 }
 
-function listo(r, servicio, cors) {
+function listo(r, servicio, modelo, cors) {
   const segmentos = (r.segments || []).map(s => ({ start: s.start, end: s.end, text: s.text }));
-  return responder({ text: r.text || '', segments: segmentos, servicio }, 200, cors);
+  return responder({ text: r.text || '', segments: segmentos, servicio, modelo }, 200, cors);
 }
 
 function proximaMedianocheUTC() {
