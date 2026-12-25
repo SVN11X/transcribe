@@ -1862,7 +1862,7 @@ function buildDoc(frames, tr, ocrOn, meta){
   if (meta.file) lines.push('Archivo. ' + meta.file);
   if (meta.duration != null) lines.push('Duración del video. ' + fmt(meta.duration));
   lines.push('Imágenes incluidas. ' + frames.length);
-  if (meta.interval) lines.push('Se revisó una imagen cada ' + meta.interval + ' segundos' + (meta.dedup ? ', guardando los cambios de pantalla más una imagen cada 45 segundos.' : '.'));
+  if (meta.interval) lines.push('Se revisó una imagen cada ' + meta.interval + ' segundos' + (meta.dedup ? ', guardando solo los cambios de pantalla.' : '.'));
   if (meta.model) lines.push('Transcripción. ' + meta.model + (meta.spoken ? ', idioma ' + meta.spoken : ''));
   lines.push('Texto en pantalla por OCR. ' + (ocrOn ? 'incluido, puede tener errores.' : 'no incluido, la IA lee las imágenes directamente.'));
   if (meta.total != null) lines.push('Tiempo de preparación. ' + clock(meta.total) + ' en total' + (meta.trMs > 300 ? ', ' + clock(meta.trMs) + ' la transcripción' : '') + (meta.framesMs != null ? ' y ' + clock(meta.framesMs) + ' las capturas' : '') + '.');
