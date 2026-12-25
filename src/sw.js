@@ -1,6 +1,6 @@
 // Guarda la página y sus librerías en el navegador para que abra sin internet.
 // Los modelos de voz no pasan por aquí. Los guarda la propia librería de transcripción.
-const PAGE = 'pagina-v2';
+const PAGE = 'pagina-v3';
 const LIBS = 'librerias-v1';
 const LIB_HOSTS = ['cdn.jsdelivr.net', 'cdnjs.cloudflare.com'];
 

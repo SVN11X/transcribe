@@ -6,6 +6,8 @@
   const EDGE_STEP = 24;
   const LONG_LINE = 24;      // longer straight edges are tile borders, not text
   const BLOCK = 10;
+  const COLS = 64, ROWS = 36;
+  const REACH = 6;           // checked moments looked at before and after each one
 
   function step(px, a, b) {
     a *= 4; b *= 4;
@@ -115,38 +117,123 @@
     return detailOutside(px, w, h, discs) <= 0.12;
   }
 
+  // Small summary of a screen: the average gray of each cell and whether the cell is one flat color.
   function readScreen(px, w, h) {
-    const gray = new Uint8Array(w * h);
-    for (let i = 0; i < gray.length; i++) gray[i] = px[i * 4] * 0.299 + px[i * 4 + 1] * 0.587 + px[i * 4 + 2] * 0.114;
-    // 32 x 32 averages for the coarse comparison
-    const sums = new Float32Array(1024), counts = new Uint16Array(1024);
+    const n = COLS * ROWS;
+    const sum = new Float32Array(n), count = new Uint16Array(n), low = new Uint8Array(n).fill(255), high = new Uint8Array(n);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      const c = (y * 32 / h | 0) * 32 + (x * 32 / w | 0);
-      sums[c] += gray[y * w + x]; counts[c]++;
+      const i = (y * w + x) * 4, c = (y * ROWS / h | 0) * COLS + (x * COLS / w | 0);
+      const g = px[i] * 0.299 + px[i + 1] * 0.587 + px[i + 2] * 0.114;
+      sum[c] += g; count[c]++;
+      if (g < low[c]) low[c] = g;
+      if (g > high[c]) high[c] = g;
     }
-    const coarse = sums.map((s, i) => counts[i] ? s / counts[i] : 0);
-    return { gray, coarse, avatars: isAvatarScreen(px, w, h) };
+    const cells = new Uint8Array(n), flat = new Uint8Array(n);
+    for (let c = 0; c < n; c++) { cells[c] = count[c] ? sum[c] / count[c] : 0; flat[c] = high[c] - low[c] <= 3 ? 1 : 0; }
+    return { cells, flat, avatars: isAvatarScreen(px, w, h) };
   }
 
-  function difference(a, b, cell) {
-    if (a.length !== b.length) return { mean: 255, fraction: 1 };
-    let sum = 0, changed = 0;
-    for (let i = 0; i < a.length; i++) { const d = Math.abs(a[i] - b[i]); sum += d; if (d > cell) changed++; }
-    return { mean: sum / a.length, fraction: changed / a.length };
+  // Average of each cell with its neighbours, up to r cells away. Rows first, then columns.
+  function smooth(map, r) {
+    const rows = new Float32Array(map.length), out = new Float32Array(map.length);
+    const pass = (from, to, lines, length, at) => {
+      for (let l = 0; l < lines; l++) for (let k = 0; k < length; k++) {
+        const first = Math.max(0, k - r), last = Math.min(length - 1, k + r);
+        let sum = 0;
+        for (let j = first; j <= last; j++) sum += from[at(l, j)];
+        to[at(l, k)] = sum / (last - first + 1);
+      }
+    };
+    pass(map, rows, ROWS, COLS, (y, x) => y * COLS + x);
+    pass(rows, out, COLS, ROWS, (x, y) => y * COLS + x);
+    return out;
   }
 
-  // kept is the last saved screen, or null. elapsed is the seconds since it was saved.
+  function isCut(a, b) {
+    let changed = 0;
+    for (let c = 0; c < a.cells.length; c++) if (Math.abs(a.cells[c] - b.cells[c]) > 18) changed++;
+    return changed / a.cells.length > 0.35;
+  }
+
+  // Finds the areas with a person on camera. They keep moving between cuts and have almost no flat color.
+  // A shared screen that scrolls also moves, but it has flat backgrounds.
+  function findCameras(screens, cuts, i) {
+    let from = i, to = i;
+    while (from > 0 && i - from < REACH && !cuts[from]) from--;
+    while (to < screens.length - 1 && to - i < REACH && !cuts[to + 1]) to++;
+    const n = COLS * ROWS, camera = new Uint8Array(n), restless = new Uint8Array(n), sure = new Uint8Array(n), now = screens[i];
+    let area = 0, cx = 0, cy = 0;
+    if (to > from) {
+      const moves = new Float32Array(n), flat = new Float32Array(n);
+      for (let k = from; k <= to; k++) for (let c = 0; c < n; c++) {
+        flat[c] += screens[k].flat[c] / (to - from + 1);
+        if (k > from && Math.abs(screens[k].cells[c] - screens[k - 1].cells[c]) > 4) moves[c]++;
+      }
+      for (let c = 0; c < n; c++) { moves[c] /= to - from; if (moves[c] >= 0.35) restless[c] = 1; }
+      const moving = smooth(moves, 2), plain = smooth(flat, 2), around = smooth(flat, 5);
+      for (let c = 0; c < n; c++) if (moving[c] >= 0.35 && plain[c] < 0.2) {
+        camera[c] = 1; if (around[c] < 0.12) sure[c] = 1; area++; cx += c % COLS; cy += c / COLS | 0;
+      }
+    }
+    // the person can lean out of the area seen as moving
+    const wide = smooth(sure, 3), mask = new Uint8Array(n);
+    for (let c = 0; c < n; c++) mask[c] = wide[c] > 0 ? 1 : 0;
+    return { mask, restless, people: area / n >= 0.02 && fillsScreen(now, camera, cx / area / COLS, cy / area / ROWS) };
+  }
+
+  // With shared content the cameras sit in a side or top strip and most of the screen has flat color.
+  function fillsScreen(screen, camera, x, y) {
+    if (Math.abs(x - 0.5) > 0.3 || Math.abs(y - 0.5) > 0.3) return false;
+    const near = smooth(screen.flat, 2), around = smooth(screen.flat, 5);
+    let area = 0, plain = 0, picture = 0, margin = 0;
+    for (let c = 0; c < camera.length; c++) {
+      if (camera[c]) { area++; plain += around[c]; }
+      if (near[c] < 0.2) picture++;
+      else if (screen.flat[c] && screen.cells[c] < 60) margin++;
+    }
+    return plain / area < 0.2 && picture / (camera.length - margin) > 0.5;
+  }
+
+  // Small changes near the sides and the top are participant thumbnails, clocks and toolbars.
+  function inMiddle(c) {
+    const x = (c % COLS + 0.5) / COLS, y = ((c / COLS | 0) + 0.5) / ROWS;
+    return x > 0.15 && x < 0.85 && y > 0.2;
+  }
+
   function shouldCapture(now, kept, elapsed) {
-    if (!kept) return true;
-    const big = difference(now.coarse, kept.coarse, 18);
+    const a = now.screen, b = kept.screen, nowIdle = a.avatars || now.people, keptIdle = b.avatars || kept.people;
+    if (nowIdle && keptIdle && (now.people || kept.people)) return false;
+    let seen = 0, sum = 0, big = 0, small = 0;
+    for (let c = 0; c < a.cells.length; c++) {
+      if (now.mask[c] || kept.mask[c]) continue;
+      const d = Math.abs(a.cells[c] - b.cells[c]);
+      seen++; sum += d;
+      if (d > 18) big++;
+      if (d > 10 && !now.restless[c] && inMiddle(c)) small++;
+    }
+    if (nowIdle !== keptIdle && isCut(a, b)) return true;
+    if (!seen) return false;
     // people talking or joining only move the avatars. A very large change is still saved in case it is a slide.
-    if (now.avatars && kept.avatars) return big.mean > 40;
-    if (big.mean > 12 || big.fraction > 0.15) return true;
+    if (nowIdle && keptIdle) return sum / seen > 40;
+    if (big / a.cells.length > 0.03 && (sum / seen > 12 || big / seen > 0.15)) return true;
     // small edits, such as a new line of text, are saved at most every 45 s
-    return elapsed >= 45 && difference(now.gray, kept.gray, 24).fraction > 0.004;
+    return elapsed >= 45 && small / a.cells.length > 0.006;
   }
 
-  const api = { WIDTH, readScreen, shouldCapture };
+  // Takes every checked screen in order, step seconds apart, and returns the positions worth saving.
+  function pickCaptures(screens, step) {
+    const cuts = screens.map((s, i) => i > 0 && isCut(s, screens[i - 1]));
+    const picked = [];
+    let kept = null, at = 0;
+    screens.forEach((screen, i) => {
+      const now = Object.assign({ screen }, findCameras(screens, cuts, i));
+      if (kept && !shouldCapture(now, kept, (i - at) * step)) return;
+      kept = now; at = i; picked.push(i);
+    });
+    return picked;
+  }
+
+  const api = { WIDTH, readScreen, pickCaptures };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Captures = api;
 })(typeof self !== 'undefined' ? self : this);
