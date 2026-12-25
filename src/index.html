@@ -382,7 +382,7 @@
               <span id="serverState" class="state" data-state="">Conexión sin revisar</span>
               <button type="button" id="testServer" class="btn ghost sm">Probar conexión</button>
             </div>
-            <p class="hint">Hay una cuota gratis de unos 200 minutos de audio al día, o unos 680 si el servidor también tiene la clave de Groq. Se renueva todos los días a las 20:00 o 21:00 hora de Chile, según la época del año.</p>
+            <p class="hint">Si el servidor tiene la clave de Groq, empieza con Whisper large v3, el modelo más preciso de los que usa. Cuando se acaba esa cuota gratis, sigue con la versión turbo en Cloudflare, unos 200 minutos de audio al día.</p>
             <details class="more" id="serverMore">
               <summary>Cambiar servidor</summary>
               <div class="more-body">
@@ -442,7 +442,7 @@
             <label class="switch">
               <input type="checkbox" id="dedup" role="switch" checked />
               <span class="sw" aria-hidden="true"></span>
-              <span class="sw-text"><strong>Guardar solo cuando la pantalla cambia</strong><small>Por ejemplo al pasar de diapositiva, compartir una planilla o hacer scroll. Igual guarda una cada 45 segundos para no perder nada, y salta las caras que solo se mueven un poco.</small></span>
+              <span class="sw-text"><strong>Guardar solo cuando la pantalla cambia</strong><small>Por ejemplo al pasar de diapositiva, compartir una planilla o hacer scroll. En una reunión sin cámaras ni pantalla compartida guarda una sola, aunque cambie quién habla.</small></span>
             </label>
             <p id="estimate" class="hint" aria-live="polite"></p>
 
@@ -587,6 +587,7 @@
 <canvas id="thumbCanvas" class="hidden"></canvas>
 <canvas id="hashCanvas" class="hidden"></canvas>
 
+<script src="captures.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const vid = $('vid');
@@ -825,20 +826,12 @@ function makeThumb(){
   tctx.drawImage(ocrCanvas, 0, 0, w, h);
   return thumbCanvas.toDataURL('image/jpeg', 0.6);
 }
-function signature32(){
-  const s = 32; hashCanvas.width = s; hashCanvas.height = s;
-  hctx.drawImage(ocrCanvas, 0, 0, s, s);
-  const d = hctx.getImageData(0,0,s,s).data;
-  const arr = new Uint8Array(s*s);
-  for (let i=0;i<s*s;i++){ arr[i] = (d[i*4]*0.299 + d[i*4+1]*0.587 + d[i*4+2]*0.114)|0; }
-  return arr;
-}
-// mide cuánto cambió la pantalla frente al último cuadro guardado
-function changeScore(a,b){
-  if(!a||!b) return {mean:999, fraction:1};
-  let sum=0, changed=0; const CELL=18;
-  for(let i=0;i<a.length;i++){ const dd=Math.abs(a[i]-b[i]); sum+=dd; if(dd>CELL) changed++; }
-  return {mean:sum/a.length, fraction:changed/a.length};
+function readCurrentScreen(){
+  const w = Captures.WIDTH, h = Math.max(1, Math.round(w * ocrCanvas.height / ocrCanvas.width));
+  hashCanvas.width = w; hashCanvas.height = h;
+  hctx.imageSmoothingQuality = 'high';
+  hctx.drawImage(ocrCanvas, 0, 0, w, h);
+  return Captures.readScreen(hctx.getImageData(0, 0, w, h).data, w, h);
 }
 
 // transcripción pegada
@@ -1346,7 +1339,7 @@ async function testServer(){
     const d = await callServer('/', { method:'GET', headers: serverHeaders() });
     const s = d.servicios || [];
     const nombres = s.map(x => x === 'groq' ? 'Groq' : 'Cloudflare');
-    setServerState('Conectado. ' + (nombres.length > 1 ? 'Usa ' + nombres.join(' y ') + ', unos 680 minutos gratis al día.' : nombres.length ? 'Usa ' + nombres[0] + '.' : 'Listo para transcribir.'), 'ok');
+    setServerState('Conectado. ' + (nombres.length > 1 ? 'Usa ' + nombres.join(' y ') + '. Empieza con Whisper large v3.' : nombres.length ? 'Usa ' + nombres[0] + '.' : 'Listo para transcribir.'), 'ok');
   } catch(e){
     setServerState(e.message, 'bad');
     $('serverMore').open = true;
@@ -1373,6 +1366,7 @@ async function transcribeServer(pcm, spoken, onStatus, onPiece){
   const q = langMap[spoken] ? '?idioma=' + langMap[spoken] : '';
   const pieces = splitPCM(pcm);
   const results = new Array(pieces.length);
+  const seconds = {};   // audio transcrito por cada modelo
   let next = 0, done = 0, failed = 0, fatal = null;
   const mark = (i, state) => { if (onPiece) onPiece(pieces[i][0] / SR, pieces[i][1] / SR, state); };
   onStatus('Enviando el audio al servidor, 0 de ' + pieces.length + ' partes.', 0);
@@ -1387,6 +1381,8 @@ async function transcribeServer(pcm, spoken, onStatus, onPiece){
       if (cancelRun) throw cancelError();
       try {
         const data = await callServer('/' + q, { method:'POST', headers: serverHeaders({'Content-Type':'audio/wav'}), body });
+        const used = data.modelo || 'whisper-large-v3-turbo';
+        seconds[used] = (seconds[used] || 0) + (b - a) / SR;
         const segs = (data.segments || [])
           .filter(s => s && s.text && s.text.trim())
           .map(s => ({time: t0 + (Number(s.start) || 0), text: s.text.trim()}));
@@ -1437,7 +1433,11 @@ async function transcribeServer(pcm, spoken, onStatus, onPiece){
   }
 
   const segs = results.flat().filter(Boolean).sort((x, y) => x.time - y.time);
-  const label = 'Whisper large v3 turbo en servidor';
+  const names = {'whisper-large-v3':'Whisper large v3', 'whisper-large-v3-turbo':'Whisper large v3 turbo'};
+  const used = Object.keys(seconds);
+  const label = (used.length > 1
+    ? used.map(k => (names[k] || k) + ' (' + clock(seconds[k] * 1000) + ' de audio)').join(' y ')
+    : names[used[0]] || 'Whisper') + ' en servidor';
   if (!segs.length) return {timed:false, segments:[], whole:'', model:label, failed, stopped};
   const whole = segs.map(s => '[' + fmt(s.time) + '] ' + s.text).join('\n');
   return {timed:true, segments:segs, whole, model:label, failed, stopped};
@@ -1663,7 +1663,7 @@ async function run(){
     const times = [];
     for (let t = 0; t <= vid.duration; t += step) times.push(t);
     const frames = [];
-    let keptSig = null, lastKeptT = 0;
+    let keptScreen = null, lastKeptT = 0;
     for (let i = 0; i < times.length; i++){
       checkCancel();
       const t = times[i];
@@ -1674,14 +1674,9 @@ async function run(){
       drawOCRFrame(1600);
 
       if (dedup){
-        const sig = signature32();
-        if (keptSig){
-          const ch = changeScore(sig, keptSig);
-          const changed = ch.mean > 12 || ch.fraction > 0.15;
-          const heartbeat = (t - lastKeptT) >= 45;   // piso: al menos una cada 45 s
-          if (!changed && !heartbeat) continue;
-        }
-        keptSig = sig;
+        const screen = readCurrentScreen();
+        if (!Captures.shouldCapture(screen, keptScreen, t - lastKeptT)) continue;
+        keptScreen = screen;
         lastKeptT = t;
       }
 
