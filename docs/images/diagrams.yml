@@ -1,0 +1,34 @@
+# The content of each image. The style and the icons live in SVN11X/standards. Never edit an SVG by hand.
+# From a clone of standards: python scripts/diagrams.py build --folder ../transcribe/docs/images
+
+diagrams:
+  capture-page:
+    format: capture
+    file: page
+    date: 2026-12-30
+    title: {es: "¿Qué ves al abrir la página?", en: "What do you see when you open it?"}
+    alt:
+      es: "La página en español con el título Prepara un video para que una IA lo entienda y el recuadro para elegir el video."
+      en: "The page in Spanish with the title Prepare a video so an AI understands it and the box to choose the video."
+
+  how-it-works:
+    format: steps
+    title: {es: "¿Qué pasa con tu video?", en: "What happens to your video?"}
+    alt:
+      es: "Eliges un video, la página saca el texto y las capturas, y descargas un ZIP para una inteligencia artificial."
+      en: "You choose a video, the page gets the text and the screenshots, and you download a ZIP for an artificial intelligence."
+    cards:
+      - {role: person, icon: video, es: ["Video", "tú lo eliges"], en: ["Video", "you choose it"]}
+      - {role: work, icon: change, es: ["La página", "texto y capturas"], en: ["The page", "text and shots"]}
+      - {role: ok, icon: download, es: ["ZIP", "para la IA"], en: ["ZIP", "for the AI"]}
+
+  text-options:
+    format: compare
+    title: {es: "¿Cómo sale el texto?", en: "How is the text made?"}
+    alt:
+      es: "Tres opciones para el texto: en el servidor, que pide una clave. En tu navegador, que descarga un modelo de voz. O pegar uno que ya tienes."
+      en: "Three options for the text: on the server, which asks for a key. In your browser, which downloads a voice model. Or paste one you already have."
+    cards:
+      - {role: neutral, icon: cloud, es: ["En el servidor", "pide una clave"], en: ["On the server", "asks for a key"]}
+      - {role: neutral, icon: web, es: ["En navegador", "baja un modelo"], en: ["In your browser", "downloads a model"]}
+      - {role: neutral, icon: document, es: ["Pegar el tuyo", "si ya lo tienes"], en: ["Paste yours", "if you have it"]}
