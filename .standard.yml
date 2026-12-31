@@ -1,6 +1,6 @@
 # Identity of this repository for the standard.
 # After editing, run: python .standards/scripts/standard.py agents .
-standard: SVN11X/standards@v1.31.0
+standard: SVN11X/standards@v1.32.1
 owner: SVN11X
 name: transcribe
 profile: web
@@ -8,7 +8,7 @@ setup: done
 license: MIT
 content_language: es
 github:
-  description: Web page that turns a video into text and frames for an AI, with in-browser or Cloudflare Worker transcription.
+  description: Página web que convierte un video en texto e imágenes para que una inteligencia artificial lo entienda.
   homepage: https://svn11x.github.io/transcribe/
   topics:
   - web
